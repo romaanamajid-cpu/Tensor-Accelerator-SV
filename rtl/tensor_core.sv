@@ -74,9 +74,11 @@ module tensor_core #(
         // K-split across several jobs can outgrow this on purpose). One job
         // of K_DEPTH worst-case products needs 2*DATA_WIDTH + clog2(K_DEPTH)
         // bits to be sure it never wraps.
+        `ifndef SYNTHESIS
         if (ACC_WIDTH < 2*DATA_WIDTH + $clog2(K_DEPTH))
             $warning("tensor_core: ACC_WIDTH (%0d) < %0d: a job of K_DEPTH=%0d worst-case products can wrap around",
                      ACC_WIDTH, 2*DATA_WIDTH + $clog2(K_DEPTH), K_DEPTH);
+`endif
     end
     
     logic [ADDR_W-1:0]                      rd_addr;
