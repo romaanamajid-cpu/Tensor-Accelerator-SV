@@ -22,8 +22,8 @@ ROWS=4; COLS=4; DATA_WIDTH=8; ACC_WIDTH=32; K_DEPTH=16
 FREQ=100; DEVICE=25k; SEED=1; TAG=""
 # Prefer the matched pip tools (yowasp-*) if installed: the OSS CAD Suite snapshot
 # can pair a Yosys and a nextpnr that do not work together. Override with YOSYS=/NEXTPNR=.
-YOSYS="${YOSYS:-$(command -v yowasp-yosys || echo yosys)}"
-NEXTPNR="${NEXTPNR:-$(command -v yowasp-nextpnr-ecp5 || echo nextpnr-ecp5)}"
+YOSYS="${YOSYS:-$(command -v yosys || echo yowasp-yosys)}"
+NEXTPNR="${NEXTPNR:-$(command -v nextpnr-ecp5 || echo yowasp-nextpnr-ecp5)}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
