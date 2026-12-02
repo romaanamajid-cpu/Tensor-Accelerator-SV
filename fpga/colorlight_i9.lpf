@@ -1,0 +1,14 @@
+# colorlight_i9.lpf - pin constraints for board_top on the Colorlight i9 (v7.2,
+# LFE5U-45F-6BG381C). Source: the community pinout notes for the i9 v7.2
+# (25 MHz oscillator on P3, user LED D2 on L2). NOT yet tried on real hardware:
+#   - the LED polarity is not confirmed (board_top assumes active low: pin low = LED on)
+#   - L2 is shared with SODIMM pin 41 (nothing is plugged in on a bare module)
+# Check both when the board arrives; if the LED turns out to be active high,
+# invert led_n in board_top.
+
+LOCATE COMP "clk" SITE "P3";
+IOBUF PORT "clk" IO_TYPE=LVCMOS33;
+FREQUENCY PORT "clk" 25 MHZ;
+
+LOCATE COMP "led_n" SITE "L2";
+IOBUF PORT "led_n" IO_TYPE=LVCMOS33;
