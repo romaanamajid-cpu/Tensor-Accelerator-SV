@@ -186,6 +186,7 @@ run_unit mac_array      "rtl/mac_unit.sv rtl/mac_pe.sv rtl/mac_array.sv" tb/mac_
 run_unit skew_buffer    "rtl/skew_buffer.sv" tb/skew_buffer_tb.sv
 run_unit matrix_engine  "rtl/mac_unit.sv rtl/mac_pe.sv rtl/mac_array.sv rtl/skew_buffer.sv rtl/matrix_engine.sv" tb/matrix_engine_tb.sv
 run_unit operand_buffer "rtl/operand_buffer.sv" tb/operand_buffer_tb.sv
+run_unit board_top      "$RTL fpga/board_top.sv" tb/board_top_tb.sv
 
 echo
 echo "=== M7: matrix_engine testbench at sizes and widths ==="
