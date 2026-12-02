@@ -19,6 +19,12 @@ Run from the repo root (needs python3 and iverilog on the PATH):
     python3 scripts/mutate.py --cfg 3 5 7 6 12      # ROWS COLS K_DEPTH DATA ACC
     python3 scripts/mutate.py --suite --only skew   # only mutants whose name has "skew"
     python3 scripts/mutate.py --list                # list the mutants
+    python3 scripts/mutate.py --pp 1                # the ping-pong core (PING_PONG=1)
+    python3 scripts/mutate.py --pp 1 --suite        # ... at every suite configuration
+
+With --pp 1 only the core testbench (--tb core) can be used, mutants that live in
+the single-bank branch are skipped (they would not be compiled in) and the
+ping-pong mutants (names starting pp_) are added.
 
 Repo files are never modified: every run happens in sim/mut/ and is cleaned up.
 """
@@ -40,7 +46,7 @@ RTL = ["mac_unit.sv", "mac_pe.sv", "mac_array.sv", "skew_buffer.sv",
 # Testbenches the harness can drive. Each one takes ROWS / COLS / K_DEPTH /
 # DATA_WIDTH / ACC_WIDTH as module parameters (-P overrides).
 TESTBENCHES = {
-    "core": dict(tb="tb/tensor_core_tb.sv", top="tensor_core_tb", rtl=RTL,
+    "core": dict(tb="tb/tensor_core_tb.sv", top="tensor_core_tb", rtl=RTL, pp=True,
                  params=("ROWS", "COLS", "K_DEPTH", "DATA_WIDTH", "ACC_WIDTH")),
     "cr": dict(tb="tb/tensor_core_cr_tb.sv", top="tensor_core_cr_tb", rtl=RTL,
                params=("ROWS", "COLS", "K_DEPTH", "DATA_WIDTH", "ACC_WIDTH")),
@@ -74,6 +80,7 @@ class Mutant:
     find: str          # text that must occur EXACTLY once in that file
     replace: str
     note: str = ""
+    pp: int = -1       # -1 = judged in both modes, 0 = only PING_PONG=0, 1 = only PING_PONG=1
 
 
 # ----------------------------------------------------------------------------
@@ -82,8 +89,8 @@ class Mutant:
 M = []
 
 
-def mut(name, file, find, replace, note=""):
-    M.append(Mutant(name, file, find, replace, note))
+def mut(name, file, find, replace, note="", pp=-1):
+    M.append(Mutant(name, file, find, replace, note, pp))
 
 
 # --- mac_unit ---------------------------------------------------------------
@@ -251,7 +258,7 @@ mut("ctl_err_busy_missed", "tile_ctrl.sv",
 mut("top_load_while_busy", "tensor_core.sv",
     "assign ld_ok = ld_en && !busy;",
     "assign ld_ok = ld_en;",
-    "loads accepted while busy")
+    "loads accepted while busy (single-bank core only)", pp=0)
 mut("top_col_mask_le", "tensor_core.sv",
     "res_valid && (j < eng_tile_n)",
     "res_valid && (j <= eng_tile_n)",
@@ -269,6 +276,44 @@ mut("top_b_buffer_gets_a", "tensor_core.sv",
     ".wr_data(ld_a),",
     "B buffer is loaded with the A data")
 
+# --- ping-pong banks (only compiled in with PING_PONG=1) --------------------
+mut("pp_gate_accept_active", "tensor_core.sv",
+    "assign ld_ok = ld_en && (ld_addr < K_DEPTH) && !(busy && (ld_bank == rd_bank));",
+    "assign ld_ok = ld_en && (ld_addr < K_DEPTH);",
+    "loads into the RUNNING bank accepted while busy", pp=1)
+mut("pp_gate_block_all", "tensor_core.sv",
+    "!(busy && (ld_bank == rd_bank))",
+    "!busy",
+    "no loads at all while busy (overlap lost)", pp=1)
+mut("pp_gate_polarity", "tensor_core.sv",
+    "(ld_bank == rd_bank)",
+    "(ld_bank != rd_bank)",
+    "load gate blocks the OTHER bank instead of the running one", pp=1)
+mut("pp_read_bank_ignored", "tensor_core.sv",
+    "assign rd_addr_i = {rd_bank, rd_addr};",
+    "assign rd_addr_i = {1'b0, rd_addr};",
+    "jobs always read bank 0", pp=1)
+mut("pp_write_bank_ignored", "tensor_core.sv",
+    "assign wr_addr_i = {ld_bank, ld_addr};",
+    "assign wr_addr_i = {1'b0, ld_addr};",
+    "loads always go to bank 0", pp=1)
+mut("pp_cfg_bank_masked", "tensor_core.sv",
+    ".cfg_bank      (PING_PONG ? cfg_bank : 1'b0),",
+    ".cfg_bank      (1'b0),",
+    "cfg_bank never reaches the controller", pp=1)
+mut("pp_bank_depth_short", "tensor_core.sv",
+    "localparam BUF_DEPTH  = PING_PONG ? (2 << ADDR_W) : K_DEPTH;",
+    "localparam BUF_DEPTH  = PING_PONG ? (1 << ADDR_W) : K_DEPTH;",
+    "second bank missing from the buffer depth", pp=1)
+mut("pp_bank_live", "tile_ctrl.sv",
+    "assign rd_bank        = bank_r;",
+    "assign rd_bank        = cfg_bank;",
+    "job follows the live cfg_bank pin instead of the captured one", pp=1)
+mut("pp_bank_not_captured", "tile_ctrl.sv",
+    "bank_r <= cfg_bank;",
+    "bank_r <= bank_r;",
+    "bank never captured at job_start", pp=1)
+
 
 # ----------------------------------------------------------------------------
 # Running
@@ -278,7 +323,7 @@ def cfg_tag(cfg):
     return f"{r}x{c} K{k} d{d}/a{a}"
 
 
-def run_one(tb_key, cfg, mutant, work_root, timeout):
+def run_one(tb_key, cfg, mutant, work_root, timeout, pp=0):
     """Returns (status, detail): status is P (baseline pass), F (baseline fail),
     K (killed), S (survived), I (invalid / does not compile)."""
     tb = TESTBENCHES[tb_key]
@@ -295,9 +340,11 @@ def run_one(tb_key, cfg, mutant, work_root, timeout):
             files.append(str(dst))
         r, c, k, d, a = cfg
         top = tb["top"]
-        vals = dict(ROWS=r, COLS=c, K_DEPTH=k, DATA_WIDTH=d, ACC_WIDTH=a)
+        vals = dict(ROWS=r, COLS=c, K_DEPTH=k,
+                    DATA_WIDTH=d, ACC_WIDTH=a, PING_PONG=pp)
+        names = list(tb["params"]) + (["PING_PONG"] if pp else [])
         cmd = ["iverilog", "-g2012", "-s", top,
-               *[f"-P{top}.{n}={vals[n]}" for n in tb["params"]],
+               *[f"-P{top}.{n}={vals[n]}" for n in names],
                "-o", str(work / "sim.vvp"), *files, str(ROOT / tb["tb"])]
         comp = subprocess.run(cmd, capture_output=True, text=True)
         if comp.returncode != 0:
@@ -332,6 +379,8 @@ def main():
                     help="use the built-in set of configurations")
     ap.add_argument("--tb", default="core",
                     choices=sorted(TESTBENCHES), help="testbench to run")
+    ap.add_argument("--pp", type=int, default=0, choices=(0, 1),
+                    help="1 = ping-pong core (PING_PONG=1, core testbench only)")
     ap.add_argument("--only", default="",
                     help="only mutants whose name contains this text")
     ap.add_argument("-j", type=int, default=max(1,
@@ -346,17 +395,23 @@ def main():
 
     if args.list:
         for m in M:
-            print(f"{m.name:26s} {m.file:18s} {m.note}")
+            mode = {-1: "both", 0: "pp=0", 1: "pp=1"}[m.pp]
+            print(f"{m.name:26s} {m.file:18s} {mode:5s} {m.note}")
         return 0
     if shutil.which("iverilog") is None or shutil.which("vvp") is None:
         print("iverilog / vvp not found on the PATH")
         return 2
 
+    if args.pp and not TESTBENCHES[args.tb].get("pp"):
+        print(
+            f"--pp 1 needs the core testbench (--tb core); --tb {args.tb} has no PING_PONG")
+        return 2
     cfgs = [tuple(c) for c in (args.cfg or [])] or (
         SUITE if args.suite else [DEFAULT_CFG])
     # Only mutants in files this testbench compiles can be judged by it
     mutants = [m for m in M if args.only in m.name
-               and m.file in TESTBENCHES[args.tb]["rtl"]]
+               and m.file in TESTBENCHES[args.tb]["rtl"]
+               and m.pp in (-1, args.pp)]
 
     # Every pattern must match exactly once, or the mutant would silently do nothing
     bad = 0
@@ -373,11 +428,11 @@ def main():
     work_root.mkdir(parents=True, exist_ok=True)
 
     print(
-        f"Testbench: {args.tb}   mutants: {len(mutants)}   configs: {len(cfgs)}   jobs: {args.j}")
+        f"Testbench: {args.tb}   PING_PONG={args.pp}   mutants: {len(mutants)}   configs: {len(cfgs)}   jobs: {args.j}")
     print("Baseline (unmutated design):")
     with cf.ThreadPoolExecutor(args.j) as ex:
         base = list(ex.map(lambda c: run_one(
-            args.tb, c, None, work_root, args.timeout), cfgs))
+            args.tb, c, None, work_root, args.timeout, args.pp), cfgs))
     ok = True
     for c, (st, detail) in zip(cfgs, base):
         print(f"  {'PASS' if st == 'P' else 'FAIL'}  {cfg_tag(c)}  {detail}")
@@ -389,7 +444,7 @@ def main():
     jobs = [(m, c) for m in mutants for c in cfgs]
     with cf.ThreadPoolExecutor(args.j) as ex:
         results = list(ex.map(lambda mc: run_one(
-            args.tb, mc[1], mc[0], work_root, args.timeout), jobs))
+            args.tb, mc[1], mc[0], work_root, args.timeout, args.pp), jobs))
     res = {(m.name, c): r for (m, c), r in zip(jobs, results)}
 
     print()

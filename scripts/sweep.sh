@@ -12,6 +12,9 @@
 # 4. (M7) Runs the matrix_engine testbench at many sizes and widths.
 # 5. (M7) Runs the coverage-driven random testbench at several settings/seeds.
 # 6. (M7) Checks that the intermediate modules refuse illegal parameters.
+# 7. (M9) Runs the ping-pong core (PING_PONG=1) through tensor_core_tb on both
+#    banks and several sizes / widths, perf_tb for both cores, and checks that
+#    an illegal PING_PONG value is refused.
 # Exit code is 0 only if everything passed. Logs go to sim/sweep/.
 
 RTL="rtl/mac_unit.sv rtl/mac_pe.sv rtl/mac_array.sv rtl/skew_buffer.sv \
@@ -151,6 +154,46 @@ run_module_illegal() {
     rm -f "$OUT/$tag.vvp"
 }
 
+# run_core_pp ROWS COLS K_DEPTH DATA_WIDTH ACC_WIDTH BANK   (ping-pong core, must pass)
+run_core_pp() {
+    local tag="pp_R$1_C$2_K$3_D$4_A$5_B$6"
+    local log="$OUT/$tag.log"
+    if iverilog -g2012 \
+         -Ptensor_core_tb.ROWS=$1 -Ptensor_core_tb.COLS=$2 \
+         -Ptensor_core_tb.K_DEPTH=$3 -Ptensor_core_tb.DATA_WIDTH=$4 \
+         -Ptensor_core_tb.ACC_WIDTH=$5 -Ptensor_core_tb.PING_PONG=1 \
+         -Ptensor_core_tb.BANK=$6 \
+         -o "$OUT/$tag.vvp" $RTL tb/tensor_core_tb.sv > "$log" 2>&1 \
+       && vvp "$OUT/$tag.vvp" >> "$log" 2>&1 \
+       && grep -q "RESULT: PASS" "$log"; then
+        printf "PASS  pingpong rows=%-2s cols=%-2s k=%-2s data=%-2s acc=%-2s bank=%s  %s\n" \
+               $1 $2 $3 $4 $5 $6 "$(grep -o '[0-9]* / [0-9]* checks passed' "$log")"
+        pass=$((pass + 1))
+    else
+        printf "FAIL  pingpong rows=%-2s cols=%-2s k=%-2s data=%-2s acc=%-2s bank=%s  (see %s)\n" \
+               $1 $2 $3 $4 $5 $6 "$log"
+        fail=$((fail + 1))
+    fi
+    rm -f "$OUT/$tag.vvp"
+}
+
+# run_perf PING_PONG   (perf_tb at the default size, must pass)
+run_perf() {
+    local tag="perf_pp$1"
+    local log="$OUT/$tag.log"
+    if iverilog -g2012 -Pperf_tb.PING_PONG=$1 \
+         -o "$OUT/$tag.vvp" $RTL tb/perf_tb.sv > "$log" 2>&1 \
+       && vvp "$OUT/$tag.vvp" >> "$log" 2>&1 \
+       && grep -q "RESULT: PASS" "$log"; then
+        printf "PASS  perf_tb PING_PONG=%s  %s\n" $1 "$(grep -o 'checks=[0-9]*' "$log")"
+        pass=$((pass + 1))
+    else
+        printf "FAIL  perf_tb PING_PONG=%s  (see %s)\n" $1 "$log"
+        fail=$((fail + 1))
+    fi
+    rm -f "$OUT/$tag.vvp"
+}
+
 echo "=== Sizes: ROWS x COLS, K_DEPTH (8-bit data, 32-bit accumulator) ==="
 for cfg in "1 1 1" "1 4 8" "4 1 8" "2 3 5" "3 2 16" "4 4 16" "5 7 6" "8 8 32"; do
     set -- $cfg
@@ -221,6 +264,17 @@ run_module_illegal tile_ctrl      "rtl/tile_ctrl.sv" "-Ptile_ctrl.COLS=0"
 run_module_illegal tile_ctrl      "rtl/tile_ctrl.sv" "-Ptile_ctrl.K_DEPTH=0"
 run_module_illegal operand_buffer "rtl/operand_buffer.sv" "-Poperand_buffer.RAM_STYLE=\"bogus\""
 run_module_illegal tensor_core    "$RTL" "-Ptensor_core.RAM_STYLE=\"bogus\""
+
+echo
+echo "=== M9: ping-pong operand banks (PING_PONG=1) ==="
+for cfg in "4 4 16 8 32 0" "4 4 16 8 32 1" "3 5 12 8 32 1" "1 1 1 8 32 0" \
+           "2 3 5 8 32 1" "8 8 32 8 32 0" "4 4 16 6 16 1" "4 4 16 2 4 0"; do
+    set -- $cfg
+    run_core_pp $1 $2 $3 $4 $5 $6
+done
+run_perf 0
+run_perf 1
+run_module_illegal tensor_core    "$RTL" "-Ptensor_core.PING_PONG=2"
 
 echo
 echo "SWEEP: $pass passed, $fail failed"
