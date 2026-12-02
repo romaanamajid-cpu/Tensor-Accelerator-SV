@@ -17,6 +17,13 @@
 // running) produces a job_err pulse and changes nothing.
 // Loads (ld_en) are only accepted while the core is idle: a load during a job
 // is ignored so the operands being streamed can never change under the engine.
+//
+// PING_PONG = 1 adds a second operand bank. ld_bank picks the bank a load goes
+// to, cfg_bank (captured at job_start) the bank the job reads. A load is then
+// also accepted WHILE BUSY, as long as it goes to the other bank, so the next
+// tile can be loaded while this one computes and streams out. A load into the
+// bank the running job reads is ignored, exactly like a load while busy above.
+// With PING_PONG = 0 (default) ld_bank and cfg_bank are ignored.
 module tensor_core #(
     parameter ROWS       = 4,
     parameter COLS       = 4,
@@ -24,6 +31,7 @@ module tensor_core #(
     parameter ACC_WIDTH  = 32,
     parameter K_DEPTH    = 16,
     parameter RAM_STYLE  = "auto",      // operand buffer mapping: auto | distributed | block
+    parameter PING_PONG  = 0,           // 1 = two operand banks (load one while the other runs)
     localparam ADDR_W    = (K_DEPTH > 1) ? $clog2(K_DEPTH) : 1,
     localparam K_W       = $clog2(K_DEPTH + 1),
     localparam M_W       = $clog2(ROWS + 1),
@@ -37,6 +45,7 @@ module tensor_core #(
     input  logic [ADDR_W-1:0]                               ld_addr,
     input  logic signed [ROWS-1:0][DATA_WIDTH-1:0]          ld_a,
     input  logic signed [COLS-1:0][DATA_WIDTH-1:0]          ld_b,
+    input  logic                                            ld_bank,
 
     // Job command / status
     input  logic                                            job_start,
@@ -45,6 +54,7 @@ module tensor_core #(
     input  logic [N_W-1:0]                                  cfg_n,
     input  logic                                            cfg_accumulate,
     input  logic                                            cfg_emit,
+    input  logic                                            cfg_bank,
     output logic                                            busy,
     output logic                                            job_done,
     output logic                                            job_err,
@@ -70,6 +80,8 @@ module tensor_core #(
             $fatal(1, "tensor_core: COLS (%0d) must be >= 1", COLS);
         if (K_DEPTH < 1)
             $fatal(1, "tensor_core: K_DEPTH (%0d) must be >= 1", K_DEPTH);
+        if (PING_PONG != 0 && PING_PONG != 1)
+            $fatal(1, "tensor_core: PING_PONG (%0d) must be 0 or 1", PING_PONG);
 
         // Accumulator headroom (warning only: wrap-around is legal, and a
         // K-split across several jobs can outgrow this on purpose). One job
@@ -85,33 +97,54 @@ module tensor_core #(
     logic [ADDR_W-1:0]                      rd_addr;
     logic signed [ROWS-1:0][DATA_WIDTH-1:0] a_slice;
     logic signed [COLS-1:0][DATA_WIDTH-1:0] b_slice;
-    logic                                   ld_ok;      // load accepted (core idle)
+    logic                                   rd_bank;    // bank the running job reads
+    logic                                   ld_ok;      // load accepted
 
-    assign ld_ok = ld_en && !busy;
+    // Operand storage. PING_PONG = 0: one bank of K_DEPTH slices, loads only while
+    // idle. PING_PONG = 1: two banks, the address MSB is the bank; a load is accepted
+    // unless it hits the bank the running job reads (and its slice number is legal,
+    // because the bank stride is a power of two).
+    localparam BUF_DEPTH  = PING_PONG ? (2 << ADDR_W) : K_DEPTH;
+    localparam BUF_ADDR_W = (BUF_DEPTH > 1) ? $clog2(BUF_DEPTH) : 1;
+
+    logic [BUF_ADDR_W-1:0] wr_addr_i;
+    logic [BUF_ADDR_W-1:0] rd_addr_i;
+
+    generate
+        if (PING_PONG) begin : g_pp
+            assign wr_addr_i = {ld_bank, ld_addr};
+            assign rd_addr_i = {rd_bank, rd_addr};
+            assign ld_ok = ld_en && (ld_addr < K_DEPTH) && !(busy && (ld_bank == rd_bank));
+        end else begin : g_single
+            assign wr_addr_i = ld_addr;
+            assign rd_addr_i = rd_addr;
+            assign ld_ok = ld_en && !busy;
+        end
+    endgenerate
 
     operand_buffer #(
         .WIDTH(ROWS * DATA_WIDTH),
-                .DEPTH(K_DEPTH),
+        .DEPTH(BUF_DEPTH),
         .RAM_STYLE(RAM_STYLE)
     ) u_buf_a (
         .clk    (clk),
         .wr_en  (ld_ok),
-        .wr_addr(ld_addr),
+        .wr_addr(wr_addr_i),
         .wr_data(ld_a),
-        .rd_addr(rd_addr),
+        .rd_addr(rd_addr_i),
         .rd_data(a_slice)
     );
 
     operand_buffer #(
         .WIDTH(COLS * DATA_WIDTH),
-                .DEPTH(K_DEPTH),
+        .DEPTH(BUF_DEPTH),
         .RAM_STYLE(RAM_STYLE)
     ) u_buf_b (
         .clk    (clk),
         .wr_en  (ld_ok),
-        .wr_addr(ld_addr),
+        .wr_addr(wr_addr_i),
         .wr_data(ld_b),
-        .rd_addr(rd_addr),
+        .rd_addr(rd_addr_i),
         .rd_data(b_slice)
     );
 
@@ -140,6 +173,7 @@ module tensor_core #(
         .cfg_n         (cfg_n),
         .cfg_accumulate(cfg_accumulate),
         .cfg_emit      (cfg_emit),
+        .cfg_bank      (PING_PONG ? cfg_bank : 1'b0),
         .busy          (busy),
         .job_done      (job_done),
         .job_err       (job_err),
@@ -147,6 +181,7 @@ module tensor_core #(
         .res_row       (res_row),
         .res_last      (res_last),
         .rd_addr       (rd_addr),
+        .rd_bank       (rd_bank),
         .eng_start     (eng_start),
         .eng_accumulate(eng_accumulate),
         .eng_tile_m    (eng_tile_m),

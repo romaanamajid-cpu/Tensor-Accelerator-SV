@@ -53,6 +53,7 @@ module tile_ctrl #(
     input  logic [N_W-1:0]     cfg_n,            // active columns
     input  logic               cfg_accumulate,   // 1 = keep the previous sums
     input  logic               cfg_emit,         // 1 = stream the result rows out
+    input  logic               cfg_bank,         // operand bank this job reads (ping-pong)
     output logic               busy,
     output logic               job_done,         // one-cycle pulse: compute finished
     output logic               job_err,          // one-cycle pulse: job_start rejected
@@ -64,6 +65,7 @@ module tile_ctrl #(
 
     // Operand buffers (read side). Data comes back one cycle later.
     output logic [ADDR_W-1:0]  rd_addr,
+    output logic               rd_bank,          // bank of the running job (valid while busy)
 
     // Matrix engine
     output logic               eng_start,
@@ -84,6 +86,7 @@ module tile_ctrl #(
     logic [N_W-1:0] n_r;
     logic           acc_r;
     logic           emit_r;
+    logic           bank_r;     // operand bank of the running job
 
     logic [K_W-1:0] k_cnt;      // address of the NEXT slice to read
     logic           last_r;     // the slice on the wire is the final one
@@ -117,6 +120,7 @@ module tile_ctrl #(
     assign res_last       = res_valid && (row_cnt + 1'b1 == m_r);
 
     assign rd_addr        = k_cnt[ADDR_W-1:0];
+    assign rd_bank        = bank_r;
 
     assign eng_start      = (state == S_LAUNCH);
     assign eng_accumulate = acc_r;
@@ -158,6 +162,7 @@ module tile_ctrl #(
             n_r     <= '0;
             acc_r   <= 1'b0;
             emit_r  <= 1'b0;
+            bank_r  <= 1'b0;
             last_r  <= 1'b0;
             row_cnt <= '0;
             err_r   <= 1'b0;
@@ -172,6 +177,7 @@ module tile_ctrl #(
                     n_r    <= cfg_n;
                     acc_r  <= cfg_accumulate;
                     emit_r <= cfg_emit;
+                    bank_r <= cfg_bank;
                     k_cnt  <= '0;
                     state  <= S_LAUNCH;
                 end

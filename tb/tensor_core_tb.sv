@@ -43,6 +43,15 @@
 // Also checked: a load in the SAME cycle as an accepted job_start is visible
 // to that job ("load-and-go").
 //
+// PING_PONG = 1 (M9): the core has two operand banks. The whole regression runs
+// on one bank (BANK = 0 or 1, so both banks are exercised), the idle pins carry
+// the OTHER bank number as junk (a job must use the bank captured at job_start,
+// not the live cfg_bank pin), and a directed + random section (pp_tests) runs
+// jobs on alternating banks, loads the next operands into the other bank while a
+// job runs (during streaming and during readout) with junk loads aimed at the
+// running bank (ignored), and splits one K-chunk chain across the two banks.
+// Run it with e.g. -Ptensor_core_tb.PING_PONG=1 -Ptensor_core_tb.BANK=1.
+//
 // Sizes are module parameters, e.g.
 //   iverilog -Ptensor_core_tb.ROWS=3 -Ptensor_core_tb.COLS=5 -Ptensor_core_tb.K_DEPTH=8 ...
 module tensor_core_tb;
@@ -52,6 +61,8 @@ module tensor_core_tb;
     parameter DATA_WIDTH = 8;
     parameter ACC_WIDTH  = 32;
     parameter K_DEPTH    = 16;
+    parameter PING_PONG  = 0;     // 1 = core with two operand banks
+    parameter BANK       = 0;     // bank used by the main regression (PING_PONG = 1)
 
     // Operand range follows DATA_WIDTH (signed): -2^(DW-1) .. 2^(DW-1)-1
     localparam int OP_MIN = -(1 << (DATA_WIDTH - 1));
@@ -86,6 +97,7 @@ module tensor_core_tb;
     logic [ADDR_W-1:0]                       ld_addr;
     logic signed [ROWS-1:0][DATA_WIDTH-1:0]  ld_a;
     logic signed [COLS-1:0][DATA_WIDTH-1:0]  ld_b;
+    logic                                    ld_bank;
 
     logic              job_start;
     logic [K_W-1:0]    cfg_k;
@@ -93,6 +105,7 @@ module tensor_core_tb;
     logic [N_W-1:0]    cfg_n;
     logic              cfg_accumulate;
     logic              cfg_emit;
+    logic              cfg_bank;
     logic              busy;
     logic              job_done;
     logic              job_err;
@@ -114,7 +127,8 @@ module tensor_core_tb;
         .COLS      (COLS),
         .DATA_WIDTH(DATA_WIDTH),
         .ACC_WIDTH (ACC_WIDTH),
-        .K_DEPTH   (K_DEPTH)
+        .K_DEPTH   (K_DEPTH),
+        .PING_PONG (PING_PONG)
     ) dut (
         .clk           (clk),
         .rst_n         (rst_n),
@@ -122,12 +136,14 @@ module tensor_core_tb;
         .ld_addr       (ld_addr),
         .ld_a          (ld_a),
         .ld_b          (ld_b),
+        .ld_bank       (ld_bank),
         .job_start     (job_start),
         .cfg_k         (cfg_k),
         .cfg_m         (cfg_m),
         .cfg_n         (cfg_n),
         .cfg_accumulate(cfg_accumulate),
         .cfg_emit      (cfg_emit),
+        .cfg_bank      (cfg_bank),
         .busy          (busy),
         .job_done      (job_done),
         .job_err       (job_err),
@@ -158,6 +174,15 @@ module tensor_core_tb;
 
     int total_checks = 0;
     int total_fails  = 0;
+
+    // Operand bank in use (PING_PONG = 1), the overlapped-load hook of run_job_e
+    // and the per-bank operand images used by the ping-pong tests
+    logic cur_bank = (BANK != 0);
+    int   ovl_k     = 0;        // slices to load into the other bank while the job runs
+    int   ovl_start = 2;        // job cycle of the first overlapped load
+    logic ovl_bank  = 1'b0;     // bank those loads go to
+    int   A_img [2][ROWS][K_DEPTH];
+    int   B_img [2][K_DEPTH][COLS];
 
     int last_loaded_k = 0;      // slices currently valid in the buffers
     bit prev_tight    = 1'b0;   // previous job ended in its first idle cycle
@@ -201,6 +226,10 @@ module tensor_core_tb;
     int cov_reset_early   = 0;  // reset during LAUNCH / STREAM / DRAIN
     int cov_reset_done    = 0;  // reset in the job_done cycle
     int cov_reset_readout = 0;  // reset during readout
+    int cov_pp_alt        = 0;  // ping-pong: job on the other bank than the previous one
+    int cov_pp_ovl_stream = 0;  // ping-pong: next operands loaded while a job streams
+    int cov_pp_ovl_readout= 0;  // ping-pong: next operands loaded during readout
+    int cov_pp_chain      = 0;  // ping-pong: K-chunk chain split across the two banks
     int bins_missed       = 0;
 
     integer rng_seed;
@@ -282,6 +311,8 @@ module tensor_core_tb;
         cfg_n          = '1;
         cfg_accumulate = 1'b1;
         cfg_emit       = 1'b1;
+        ld_bank        = !cur_bank;      // junk: the bank NOT in use
+        cfg_bank       = !cur_bank;
     endtask
 
     task automatic fill_random();
@@ -302,6 +333,7 @@ module tensor_core_tb;
     task automatic drive_slice(input int k);
         ld_en   = 1'b1;
         ld_addr = k;
+        ld_bank = cur_bank;
         for (int i = 0; i < ROWS; i++) ld_a[i] = A_mat[i][k];
         for (int j = 0; j < COLS; j++) ld_b[j] = B_mat[k][j];
     endtask
@@ -469,6 +501,7 @@ module tensor_core_tb;
         cfg_n          = n_act;
         cfg_accumulate = accumulate_i;
         cfg_emit       = emit_i;
+        cfg_bank       = cur_bank;
         @(posedge clk);
         #1;
         drive_idle();                            // scramble the settings
@@ -496,6 +529,17 @@ module tensor_core_tb;
                 drive_slice((abuse_ld_at <= k_len) ? k_len - 1 : 0);
                 for (int i = 0; i < ROWS; i++) ld_a[i] = rand_range(OP_MIN, OP_MAX);
                 for (int j = 0; j < COLS; j++) ld_b[j] = rand_range(OP_MIN, OP_MAX);
+            end
+
+            // Overlapped load (PING_PONG tests): the next operands go into the OTHER
+            // bank while this job runs. Callers never combine it with abuse_ld_at in
+            // the same cycle (one write port).
+            if (ovl_k > 0 && cyc >= ovl_start && cyc < ovl_start + ovl_k) begin
+                ld_en   = 1'b1;
+                ld_addr = cyc - ovl_start;
+                ld_bank = ovl_bank;
+                for (int i = 0; i < ROWS; i++) ld_a[i] = A_img[ovl_bank][i][cyc - ovl_start];
+                for (int j = 0; j < COLS; j++) ld_b[j] = B_img[ovl_bank][cyc - ovl_start][j];
             end
 
             if (cyc < last_cyc) begin
@@ -566,6 +610,7 @@ module tensor_core_tb;
         cfg_n          = COLS;
         cfg_accumulate = 1'b0;
         cfg_emit       = 1'b1;
+        cfg_bank       = cur_bank;
         @(posedge clk);
         #1;
         drive_idle();
@@ -719,6 +764,156 @@ module tensor_core_tb;
     endtask
 
     // ------------------------------------------------------------------
+    // Ping-pong helpers (PING_PONG = 1)
+    // ------------------------------------------------------------------
+    int pp_prev_bank = -1;
+
+    // New random operand image for bank b (golden side only)
+    task automatic pp_fill(input int b);
+        for (int i = 0; i < ROWS; i++)
+            for (int k = 0; k < K_DEPTH; k++) A_img[b][i][k] = rand_range(OP_MIN, OP_MAX);
+        for (int k = 0; k < K_DEPTH; k++)
+            for (int j = 0; j < COLS; j++) B_img[b][k][j] = rand_range(OP_MIN, OP_MAX);
+    endtask
+
+    // Write slices 0..k_len-1 of bank b's image into the hardware (core idle)
+    task automatic pp_load_bank(input int b, input int k_len);
+        if (k_len > 0) err_pending = 1'b0;
+        for (int k = 0; k < k_len; k++) begin
+            ld_en   = 1'b1;
+            ld_addr = k;
+            ld_bank = b;
+            for (int i = 0; i < ROWS; i++) ld_a[i] = A_img[b][i][k];
+            for (int j = 0; j < COLS; j++) ld_b[j] = B_img[b][k][j];
+            @(posedge clk);
+            #1;
+        end
+        drive_idle();
+    endtask
+
+    // One job on bank b. The golden operands are bank b's image.
+    task automatic pp_run(input string label, input int b, input int k_len,
+                          input int m_act, input int n_act, input bit accumulate_i,
+                          input bit emit_i, input int gap,
+                          input int abuse_start_at, input int abuse_ld_at);
+        for (int i = 0; i < ROWS; i++)
+            for (int k = 0; k < K_DEPTH; k++) A_mat[i][k] = A_img[b][i][k];
+        for (int k = 0; k < K_DEPTH; k++)
+            for (int j = 0; j < COLS; j++) B_mat[k][j] = B_img[b][k][j];
+        if (pp_prev_bank >= 0 && pp_prev_bank != b) cov_pp_alt++;
+        pp_prev_bank = b;
+        cur_bank = b;
+        run_job_e(label, k_len, m_act, n_act, accumulate_i, emit_i, gap,
+                  abuse_start_at, abuse_ld_at, 1'b0);
+    endtask
+
+    task automatic pp_tests();
+        int b, kk, k_next, m, n, gap, len2, ab_s2, ab_l2;
+        int ready_b;
+        int ready_k [2];
+        bit acc, emit, ovl;
+
+        // T1: two banks hold different operands; jobs alternate with no reload
+        pp_fill(0);
+        pp_fill(1);
+        pp_load_bank(0, K_MID);
+        pp_load_bank(1, K_MID);
+        pp_run("pp-bank0",       0, K_MID, ROWS, COLS, 1'b0, 1'b1, 2, 0, 0);
+        pp_run("pp-bank1",       1, K_MID, ROWS, COLS, 1'b0, 1'b1, 2, 0, 0);
+        pp_run("pp-bank0-again", 0, K_MID, ROWS, COLS, 1'b0, 1'b1, 2, 0, 0);
+
+        // T2: chain of jobs, back to back. Each job loads the NEXT operands into the
+        // other bank while it streams; a junk load aimed at the running bank (slice
+        // K-1, cycle 1) must be ignored.
+        pp_fill(0);
+        pp_load_bank(0, K_DEPTH);
+        for (int c = 0; c < 4; c++) begin
+            b = c % 2;
+            if (c < 3) begin
+                pp_fill(1 - b);
+                ovl_k = K_DEPTH; ovl_start = 2; ovl_bank = (1 - b);
+                cov_pp_ovl_stream++;
+            end
+            pp_run($sformatf("pp-chain-%0d", c), b, K_DEPTH, ROWS, COLS, 1'b0, 1'b1, 0, 0, 1);
+            ovl_k = 0;
+        end
+
+        // T3: next operands loaded into the other bank during the READOUT of a job
+        pp_fill(0);
+        pp_fill(1);
+        pp_load_bank(0, K_MID);
+        ovl_k = imin(ROWS, K_DEPTH);
+        ovl_start = K_MID + ROWS + COLS + 1;
+        ovl_bank = 1'b1;
+        cov_pp_ovl_readout++;
+        pp_run("pp-load-in-readout", 0, K_MID, ROWS, COLS, 1'b0, 1'b1, 2, 0, 0);
+        ovl_k = 0;
+        pp_run("pp-after-readout-load", 1, imin(ROWS, K_DEPTH), ROWS, COLS, 1'b0, 1'b1, 2, 0, 0);
+
+        // T4: K-chunk chain split across the banks: chunk 0 on bank 0 (sums kept,
+        // nothing streamed) while chunk 1 loads into bank 1, chunk 1 accumulates
+        pp_fill(0);
+        pp_fill(1);
+        pp_load_bank(0, K_MID);
+        ovl_k = K_MID; ovl_start = 2; ovl_bank = 1'b1;
+        pp_run("pp-chunk0", 0, K_MID, ROWS, COLS, 1'b0, 1'b0, 0, 0, 0);
+        ovl_k = 0;
+        pp_run("pp-chunk1", 1, K_MID, ROWS, COLS, 1'b1, 1'b1, 2, 0, 0);
+        cov_pp_chain++;
+
+        // T5: random jobs on whichever bank is ready; partial tiles, accumulate,
+        // emit on / off, rejected starts and junk loads while busy, reuse of a bank
+        // without reload, overlapped or idle loads of the next operands
+        pp_fill(0);
+        kk = rand_range(1, K_DEPTH);
+        pp_load_bank(0, kk);
+        ready_b = 0;
+        ready_k[0] = kk;
+        ready_k[1] = 0;
+        for (int t = 0; t < 60; t++) begin
+            b      = ready_b;
+            kk     = rand_range(1, ready_k[b]);
+            m      = rand_range(0, ROWS);
+            n      = rand_range(0, COLS);
+            acc    = (rand_range(0, 2) == 0);
+            emit   = (rand_range(0, 3) != 0);
+            gap    = rand_range(0, 2);
+            ovl    = (rand_range(0, 3) != 0);
+            k_next = 0;
+            if (ovl) begin
+                k_next = rand_range(1, imin(K_DEPTH, kk + ROWS + COLS - 1));
+                pp_fill(1 - b);
+                ovl_k = k_next; ovl_start = 2; ovl_bank = (1 - b);
+                cov_pp_ovl_stream++;
+            end
+            len2  = kk + ROWS + COLS + ((emit && m > 0) ? m : 0);
+            ab_s2 = (rand_range(0, 5) == 0) ? rand_range(1, len2) : 0;
+            ab_l2 = (rand_range(0, 2) == 0) ? 1 : 0;
+            pp_run($sformatf("pp-random-%0d(bank=%0d K=%0d m=%0d n=%0d)", t, b, kk, m, n),
+                   b, kk, m, n, acc, emit, gap, ab_s2, ab_l2);
+            ovl_k = 0;
+            if (ovl) begin
+                ready_k[1 - b] = k_next;
+                ready_b = 1 - b;
+            end else if (rand_range(0, 1) == 0) begin
+                // reuse the same bank: its operands are still there
+                cov_reuse++;
+            end else begin
+                k_next = rand_range(1, K_DEPTH);
+                pp_fill(1 - b);
+                pp_load_bank(1 - b, k_next);
+                ready_k[1 - b] = k_next;
+                ready_b = 1 - b;
+            end
+        end
+
+        // Back to the single-bank view for the rest of the run
+        cur_bank = (BANK != 0);
+        fill_random();
+        load_buffers(K_DEPTH);
+    endtask
+
+    // ------------------------------------------------------------------
     // Coverage report
     // ------------------------------------------------------------------
     task automatic report_bin(input string name, input int count, input bit required);
@@ -763,6 +958,10 @@ module tensor_core_tb;
         report_bin("reset during LAUNCH/STREAM/DRAIN", cov_reset_early,   1);
         report_bin("reset in the job_done cycle",      cov_reset_done,    1);
         report_bin("reset during readout",             cov_reset_readout, 1);
+        report_bin("ping-pong: job on the other bank",       cov_pp_alt,         PING_PONG != 0);
+        report_bin("ping-pong: load while a job streams",    cov_pp_ovl_stream,  PING_PONG != 0);
+        report_bin("ping-pong: load during readout",         cov_pp_ovl_readout, PING_PONG != 0);
+        report_bin("ping-pong: K-chunk chain across banks",  cov_pp_chain,       PING_PONG != 0);
     endtask
 
     // ------------------------------------------------------------------
@@ -911,6 +1110,9 @@ module tensor_core_tb;
         run_full("after-reset-row0", K_MID, 0);
         reset_test("reset-lastrow",   K_MID + ROWS + COLS + ROWS);
         run_full("after-reset-lastrow", K_MID, 2);
+
+        // Step 14b: ping-pong banks (only when the core has them)
+        if (PING_PONG != 0) pp_tests();
 
         // Step 15: constrained-random regression - random sizes, partial
         // tiles, accumulate, rejected settings, abuse, reuse / reload
