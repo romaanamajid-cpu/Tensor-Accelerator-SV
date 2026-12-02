@@ -257,9 +257,13 @@ mut("top_col_mask_le", "tensor_core.sv",
     "res_valid && (j <= eng_tile_n)",
     "result column mask off by one")
 mut("top_result_transposed", "tensor_core.sv",
-    "c_flat[(res_row * COLS + j) * ACC_WIDTH +: ACC_WIDTH]",
-    "c_flat[(j * COLS + res_row) * ACC_WIDTH +: ACC_WIDTH]",
+    "c_pad[(res_row * COLS_P2 + j) * ACC_WIDTH +: ACC_WIDTH]",
+    "c_pad[(j * COLS_P2 + res_row) * ACC_WIDTH +: ACC_WIDTH]",
     "row-serial stream reads the tile transposed")
+mut("top_pad_stride", "tensor_core.sv",
+    "c_pad[(r * COLS_P2 + c) * ACC_WIDTH +: ACC_WIDTH] =",
+    "c_pad[(r * COLS + c) * ACC_WIDTH +: ACC_WIDTH] =",
+    "padded row stride wrong when COLS is not a power of two")
 mut("top_b_buffer_gets_a", "tensor_core.sv",
     ".wr_data(ld_b),",
     ".wr_data(ld_a),",

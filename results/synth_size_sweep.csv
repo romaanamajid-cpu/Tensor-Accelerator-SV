@@ -1,0 +1,5 @@
+size,lut4,carry,ff,mult,lut_ram,block_ram,fmax_mhz,timing
+2x2,135,67,247,4,8,0,105.94,met
+4x4,492,259,942,16,16,0,103.18,met
+6x6,1096,579,2104,36,24,0,98.70,NOT met
+8x8,2095,1027,3743,64,32,0,81.35,NOT met

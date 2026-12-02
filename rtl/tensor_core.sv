@@ -186,13 +186,30 @@ module tensor_core #(
     // no row is being sent. The tile cannot change while rows go out because
     // a new job cannot start until busy is low.
     // ------------------------------------------------------------------
-    logic [ROWS*COLS*ACC_WIDTH-1:0] c_flat;     // flat view, indexable by res_row
+        // The flat view gives every row a power-of-two stride (COLS_P2 columns, padded
+    // with zeros when COLS is not a power of two). Indexing with res_row * COLS made
+    // the native Yosys build a hardware multiplier and a huge shifter for COLS = 6
+    // (M8 step 6: 6x6 grew to 3789 LUT4 and 37 MULT18X18D instead of about 1100 and 36);
+    // with a power-of-two stride the multiplication is just a shift. For a power-of-two
+    // COLS nothing changes (COLS_P2 = COLS, no padding).
+    localparam COLS_P2 = 1 << $clog2(COLS);
+
+    logic [ROWS*COLS*ACC_WIDTH-1:0]    c_flat;  // flat view of the tile
+    logic [ROWS*COLS_P2*ACC_WIDTH-1:0] c_pad;   // same, one row every COLS_P2 columns
+
     assign c_flat = c_tile;
+
+    always_comb begin
+        c_pad = '0;
+        for (int r = 0; r < ROWS; r++)
+            for (int c = 0; c < COLS; c++)
+                c_pad[(r * COLS_P2 + c) * ACC_WIDTH +: ACC_WIDTH] = c_flat[(r * COLS + c) * ACC_WIDTH +: ACC_WIDTH];
+    end
 
     always_comb begin
         for (int j = 0; j < COLS; j++)
             res_data[j] = (res_valid && (j < eng_tile_n))
-                          ? c_flat[(res_row * COLS + j) * ACC_WIDTH +: ACC_WIDTH]
+                          ? c_pad[(res_row * COLS_P2 + j) * ACC_WIDTH +: ACC_WIDTH]
                           : '0;
     end
 
