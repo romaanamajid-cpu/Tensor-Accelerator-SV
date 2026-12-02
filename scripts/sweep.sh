@@ -218,6 +218,8 @@ run_module_illegal matrix_engine  "$ENG_RTL" "-Pmatrix_engine.COLS=0"
 run_module_illegal tile_ctrl      "rtl/tile_ctrl.sv" "-Ptile_ctrl.ROWS=0"
 run_module_illegal tile_ctrl      "rtl/tile_ctrl.sv" "-Ptile_ctrl.COLS=0"
 run_module_illegal tile_ctrl      "rtl/tile_ctrl.sv" "-Ptile_ctrl.K_DEPTH=0"
+run_module_illegal operand_buffer "rtl/operand_buffer.sv" "-Poperand_buffer.RAM_STYLE=\"bogus\""
+run_module_illegal tensor_core    "$RTL" "-Ptensor_core.RAM_STYLE=\"bogus\""
 
 echo
 echo "SWEEP: $pass passed, $fail failed"

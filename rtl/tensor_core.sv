@@ -23,6 +23,7 @@ module tensor_core #(
     parameter DATA_WIDTH = 8,
     parameter ACC_WIDTH  = 32,
     parameter K_DEPTH    = 16,
+    parameter RAM_STYLE  = "auto",      // operand buffer mapping: auto | distributed | block
     localparam ADDR_W    = (K_DEPTH > 1) ? $clog2(K_DEPTH) : 1,
     localparam K_W       = $clog2(K_DEPTH + 1),
     localparam M_W       = $clog2(ROWS + 1),
@@ -90,7 +91,8 @@ module tensor_core #(
 
     operand_buffer #(
         .WIDTH(ROWS * DATA_WIDTH),
-        .DEPTH(K_DEPTH)
+                .DEPTH(K_DEPTH),
+        .RAM_STYLE(RAM_STYLE)
     ) u_buf_a (
         .clk    (clk),
         .wr_en  (ld_ok),
@@ -102,7 +104,8 @@ module tensor_core #(
 
     operand_buffer #(
         .WIDTH(COLS * DATA_WIDTH),
-        .DEPTH(K_DEPTH)
+                .DEPTH(K_DEPTH),
+        .RAM_STYLE(RAM_STYLE)
     ) u_buf_b (
         .clk    (clk),
         .wr_en  (ld_ok),

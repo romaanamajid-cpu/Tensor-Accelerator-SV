@@ -16,9 +16,22 @@
 //     writes are ignored and reads return 0.
 //   - No reset and no initial contents (that is what lets FPGA tools map it to
 //     block RAM). Words must be written before they are read.
+//
+// RAM_STYLE (synthesis hint only, simulation behaviour is identical)
+//   "auto"         let the tool choose (Yosys / ECP5, 4x4 and 8-bit data: LUT RAM
+//                  up to DEPTH 48, block RAM from DEPTH 64; the switch point
+//                  depends on WIDTH)
+//   "distributed"  LUT RAM: output ready right after the clock edge, so the
+//                  design reaches about 100 MHz (4x4, DEPTH 16, ECP5-25F), but the
+//                  area grows with DEPTH
+//   "block"        block RAM: area stays small at large DEPTH, but its output is
+//                  slow (about 5.6 ns clock-to-out on ECP5), which lowers Fmax to
+//                  about 63 MHz (4x4, DEPTH 16) because the buffer output feeds
+//                  the multiplier directly
 module operand_buffer #(
     parameter WIDTH = 32,
     parameter DEPTH = 16,
+    parameter RAM_STYLE = "auto",
     localparam ADDR_W = (DEPTH > 1) ? $clog2(DEPTH) : 1
 )(
     input  logic               clk,
@@ -38,9 +51,11 @@ module operand_buffer #(
             $fatal(1, "operand_buffer: WIDTH (%0d) must be >= 1", WIDTH);
         if (DEPTH < 1)
             $fatal(1, "operand_buffer: DEPTH (%0d) must be >= 1", DEPTH);
+        if (RAM_STYLE != "auto" && RAM_STYLE != "distributed" && RAM_STYLE != "block")
+            $fatal(1, "operand_buffer: RAM_STYLE (%0s) must be auto, distributed or block", RAM_STYLE);
     end
     
-    logic [WIDTH-1:0] mem [DEPTH];
+    (* ram_style = RAM_STYLE *) logic [WIDTH-1:0] mem [DEPTH];
 
     always_ff @(posedge clk) begin
         if (wr_en && (wr_addr < DEPTH))
