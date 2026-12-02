@@ -22,7 +22,7 @@
 
 set -euo pipefail
 
-ROWS=4; COLS=4; DATA_WIDTH=8; ACC_WIDTH=32; K_DEPTH=16; RAM_STYLE=auto
+ROWS=4; COLS=4; DATA_WIDTH=8; ACC_WIDTH=32; K_DEPTH=16; RAM_STYLE=auto; PING_PONG=0
 FREQ=""; DEVICE=""; SEED=1; TAG=""; TOP=tensor_core
 # Prefer the matched pip tools (yowasp-*) if installed: the OSS CAD Suite snapshot
 # can pair a Yosys and a nextpnr that do not work together. Override with YOSYS=/NEXTPNR=.
@@ -37,6 +37,7 @@ while [ $# -gt 0 ]; do
         --acc-width)  ACC_WIDTH="$2";  shift 2 ;;
         --k-depth)    K_DEPTH="$2";    shift 2 ;;
         --ram-style)  RAM_STYLE="$2";  shift 2 ;;
+        --ping-pong)  PING_PONG="$2";  shift 2 ;;
         --top)        TOP="$2";        shift 2 ;;
         --freq)       FREQ="$2";       shift 2 ;;
         --device)     DEVICE="$2";     shift 2 ;;
@@ -55,11 +56,13 @@ fi
 case "$DEVICE" in 25k|45k|85k) ;; *) echo "synth.sh: --device must be 25k, 45k or 85k" >&2; exit 2 ;; esac
 case "$RAM_STYLE" in auto|distributed|block) ;; *) echo "synth.sh: --ram-style must be auto, distributed or block" >&2; exit 2 ;; esac
 
+case "$PING_PONG" in 0|1) ;; *) echo "synth.sh: --ping-pong must be 0 or 1" >&2; exit 2 ;; esac
+[ "$PING_PONG" = 0 ] || [ "$TOP" = tensor_core ] || { echo "synth.sh: --ping-pong 1 needs --top tensor_core" >&2; exit 2; }
 [ -f rtl/tensor_core.sv ] || { echo "synth.sh: run this from the repo root" >&2; exit 2; }
 command -v "$YOSYS"   >/dev/null || { echo "synth.sh: '$YOSYS' not found - run: source ~/oss-cad-suite/environment" >&2; exit 2; }
 command -v "$NEXTPNR" >/dev/null || { echo "synth.sh: '$NEXTPNR' not found - run: source ~/oss-cad-suite/environment" >&2; exit 2; }
 
-[ -n "$TAG" ] || TAG="r${ROWS}c${COLS}_d${DATA_WIDTH}_a${ACC_WIDTH}_k${K_DEPTH}_${DEVICE}_f${FREQ}$([ "$RAM_STYLE" = auto ] || echo "_$RAM_STYLE")$([ "$TOP" = tensor_core ] || echo "_$TOP")"
+[ -n "$TAG" ] || TAG="r${ROWS}c${COLS}_d${DATA_WIDTH}_a${ACC_WIDTH}_k${K_DEPTH}_${DEVICE}_f${FREQ}$([ "$RAM_STYLE" = auto ] || echo "_$RAM_STYLE")$([ "$PING_PONG" = 0 ] || echo "_pp")$([ "$TOP" = tensor_core ] || echo "_$TOP")"
 OUT="build/synth/$TAG"
 mkdir -p "$OUT"
 
@@ -70,10 +73,11 @@ if [ "$TOP" = board_top ]; then
     PNR_MODE="--lpf fpga/colorlight_i9.lpf"       # real pins: clock and LED
 fi
 
-echo "== Yosys: synthesising $TOP (ROWS=$ROWS COLS=$COLS DATA_WIDTH=$DATA_WIDTH ACC_WIDTH=$ACC_WIDTH K_DEPTH=$K_DEPTH RAM_STYLE=$RAM_STYLE)"
+echo "== Yosys: synthesising $TOP (ROWS=$ROWS COLS=$COLS DATA_WIDTH=$DATA_WIDTH ACC_WIDTH=$ACC_WIDTH K_DEPTH=$K_DEPTH RAM_STYLE=$RAM_STYLE PING_PONG=$PING_PONG)"
+PP_SET=""; [ "$PING_PONG" = 0 ] || PP_SET="-set PING_PONG $PING_PONG"
 "$YOSYS" -q -l "$OUT/yosys.log" -p "
     read_verilog -sv -DSYNTHESIS $SRC
-    chparam -set ROWS $ROWS -set COLS $COLS -set DATA_WIDTH $DATA_WIDTH -set ACC_WIDTH $ACC_WIDTH -set K_DEPTH $K_DEPTH -set RAM_STYLE \"$RAM_STYLE\" $TOP
+    chparam -set ROWS $ROWS -set COLS $COLS -set DATA_WIDTH $DATA_WIDTH -set ACC_WIDTH $ACC_WIDTH -set K_DEPTH $K_DEPTH -set RAM_STYLE \"$RAM_STYLE\" $PP_SET $TOP
     synth_ecp5 -top $TOP -json $OUT/design.json
     tee -o $OUT/stat.txt stat
 " >/dev/null 2>&1 || { echo "synth.sh: Yosys failed - see $OUT/yosys.log" >&2; exit 1; }
@@ -94,7 +98,7 @@ else FMAX="n/a"; MET="unknown"; fi
 
 {
     echo "Tensor accelerator ($TOP) - ECP5-$DEVICE (nextpnr, no board)"
-    echo "Settings : TOP=$TOP ROWS=$ROWS COLS=$COLS DATA_WIDTH=$DATA_WIDTH ACC_WIDTH=$ACC_WIDTH K_DEPTH=$K_DEPTH RAM_STYLE=$RAM_STYLE seed=$SEED"
+    echo "Settings : TOP=$TOP ROWS=$ROWS COLS=$COLS DATA_WIDTH=$DATA_WIDTH ACC_WIDTH=$ACC_WIDTH K_DEPTH=$K_DEPTH RAM_STYLE=$RAM_STYLE PING_PONG=$PING_PONG seed=$SEED"
     echo "LUT4             : $(cell LUT4)"
     echo "Carry (CCU2C)    : $(cell CCU2C)"
     echo "Flip-flops       : $(cell TRELLIS_FF)"
