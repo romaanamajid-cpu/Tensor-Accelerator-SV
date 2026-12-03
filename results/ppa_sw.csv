@@ -1,0 +1,3 @@
+variant,ns_per_matmul,macs_per_second,checksum
+ijk,6865,4.773e+09,113410048
+ikj,2582,1.269e+10,113410048

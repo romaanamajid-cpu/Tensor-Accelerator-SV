@@ -11,3 +11,5 @@ sim/sweep/
 sim/sweep/
 sim/mut/
 build/
+sim/toggle_dump.sv
+sim/sw_baseline

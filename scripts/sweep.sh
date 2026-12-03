@@ -15,6 +15,8 @@
 # 7. (M9) Runs the ping-pong core (PING_PONG=1) through tensor_core_tb on both
 #    banks and several sizes / widths, perf_tb for both cores, and checks that
 #    an illegal PING_PONG value is refused.
+# 8. (M10) Runs workload_tb (a whole tiled, K-split matmul) for both cores at
+#    several array sizes and shapes, including partial tiles.
 # Exit code is 0 only if everything passed. Logs go to sim/sweep/.
 
 RTL="rtl/mac_unit.sv rtl/mac_pe.sv rtl/mac_array.sv rtl/skew_buffer.sv \
@@ -194,6 +196,25 @@ run_perf() {
     rm -f "$OUT/$tag.vvp"
 }
 
+# run_workload ROWS COLS PING_PONG M N K   (workload_tb, must pass)
+run_workload() {
+    local tag="workload_${1}x${2}_pp$3_${4}x${5}x$6"
+    local log="$OUT/$tag.log"
+    if iverilog -g2012 -Pworkload_tb.ROWS=$1 -Pworkload_tb.COLS=$2 \
+         -Pworkload_tb.PING_PONG=$3 -Pworkload_tb.M=$4 -Pworkload_tb.N=$5 \
+         -Pworkload_tb.K=$6 \
+         -o "$OUT/$tag.vvp" $RTL tb/workload_tb.sv > "$log" 2>&1 \
+       && vvp "$OUT/$tag.vvp" >> "$log" 2>&1 \
+       && grep -q "RESULT: PASS" "$log"; then
+        printf "PASS  workload_tb %sx%s PP=%s %sx%sx%s  %s\n" $1 $2 $3 $4 $5 $6 "$(grep -o 'cycles=[0-9]*' "$log")"
+        pass=$((pass + 1))
+    else
+        printf "FAIL  workload_tb %sx%s PP=%s %sx%sx%s  (see %s)\n" $1 $2 $3 $4 $5 $6 "$log"
+        fail=$((fail + 1))
+    fi
+    rm -f "$OUT/$tag.vvp"
+}
+
 echo "=== Sizes: ROWS x COLS, K_DEPTH (8-bit data, 32-bit accumulator) ==="
 for cfg in "1 1 1" "1 4 8" "4 1 8" "2 3 5" "3 2 16" "4 4 16" "5 7 6" "8 8 32"; do
     set -- $cfg
@@ -275,6 +296,14 @@ done
 run_perf 0
 run_perf 1
 run_module_illegal tensor_core    "$RTL" "-Ptensor_core.PING_PONG=2"
+
+echo
+echo "=== M10: whole-matmul workload (tiled, K-split) ==="
+for cfg in "1 1 0 32 32 32" "1 1 1 32 32 32" "4 4 0 32 32 32" "4 4 1 32 32 32" \
+           "8 8 1 32 32 32" "4 4 0 10 6 20" "4 4 1 10 6 20" "3 5 1 11 13 20"; do
+    set -- $cfg
+    run_workload $1 $2 $3 $4 $5 $6
+done
 
 echo
 echo "SWEEP: $pass passed, $fail failed"
