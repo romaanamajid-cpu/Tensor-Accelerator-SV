@@ -1,7 +1,7 @@
 # Tensor Accelerator Project
 
 ## Goal
-Design, verify, and implement a small AI/tensor accelerator in SystemVerilog on FPGA, with a full PPA (performance/power/area) analysis. This is a portfolio piece for hardware/RTL/FPGA internship applications (NVIDIA, AMD, Arm, Apple, Intel, Qualcomm, Broadcom).
+Design, verify, and implement a small AI/tensor accelerator in SystemVerilog on FPGA, with a full PPA (performance/power/area) analysis. 
 
 The core of the design is a parameterised MAC-array matrix-multiplication accelerator.
 
@@ -22,8 +22,6 @@ The core of the design is a parameterised MAC-array matrix-multiplication accele
 - [x] **M8** — FPGA implementation
 - [x] **M9** — Performance analysis
 - [x] **M10** — PPA comparison
-- [ ] **M11** — (stretch) SoC integration *(next, optional)*
-- [ ] **M12** — (stretch) ASIC flow
 
 > Update the checkboxes above as each milestone is completed — this is the single source of truth for project status.
 
